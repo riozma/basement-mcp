@@ -1,0 +1,17 @@
+{
+    "SIMULATION": {
+        "TIME": {
+            "start": 0.0,
+            "end": 1200,
+            "out": 120
+        },
+        "OUTPUT": [
+            "water_depth",
+            "water_surface",
+            "bottom_elevation",
+            "flow_velocity_abs",
+            "spec_discharge",
+            "ns_hyd_discharge"
+        ]
+    }
+}

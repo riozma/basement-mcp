@@ -1,0 +1,54 @@
+{
+    "SETUP": {
+        "simulation_name": "kanal",
+        "BASEHPC": {
+            "PHYSICAL_PROPERTIES": {
+                "gravity": 9.81
+            },
+            "BASEPLANE_2D": {
+                "GEOMETRY": {
+                    "mesh_file": "kanal.2dm",
+                    "STRINGDEF": [
+                        {"name": "Inflow", "upstream_direction": "left"},
+                        {"name": "Outflow", "upstream_direction": "left"}
+                    ],
+                    "REGIONDEF": [
+                        {"name": "kanal", "index": [1]}
+                    ]
+                },
+                "HYDRAULICS": {
+                    "PARAMETER": {
+                        "CFL": 0.95,
+                        "minimum_water_depth": 0.002,
+                        "fluid_density": 1000.0,
+                        "max_time_step": 100
+                    },
+                    "FRICTION": {
+                        "type": "strickler",
+                        "default_friction": 30
+                    },
+                    "BOUNDARY": {
+                        "STANDARD": [
+                            {
+                                "name": "Inflow",
+                                "string_name": "Inflow",
+                                "type": "uniform_in",
+                                "discharge_file": "zufluss.txt",
+                                "slope": 0.005
+                            },
+                            {
+                                "name": "Outflow",
+                                "string_name": "Outflow",
+                                "type": "uniform_out",
+                                "slope": 0.005
+                            }
+                        ]
+                    },
+                    "INITIAL": {
+                        "type": "dry"
+                    }
+                }
+            }
+        }
+    }
+}
