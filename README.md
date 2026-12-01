@@ -10,6 +10,20 @@ reads the results.
 > Student project, not affiliated with ETH Zurich or the BASEMENT team.
 > Tool descriptions and messages are in German.
 
+## Status and how this was made
+
+- The code was written with [Claude](https://claude.ai) (Anthropic) as an AI assistant,
+  in a learning project on how to build an MCP server. It was reviewed and run by a human,
+  but not systematically tested.
+- It has only been checked on **two small example models** (a straight channel and a channel with
+  a bridge pier and floodplain) with BASEMENT 4.3.0 on one Windows laptop. Mac and Linux are untested.
+- The result tools compute water depth, velocity and Froude number themselves from the HDF5 output.
+  Check important numbers against BASEMENT's own output or in QGIS/ParaView before you rely on them.
+- This repository does not contain BASEMENT itself. Install BASEMENT from its official website and
+  follow its license terms.
+
+Bug reports and pull requests are welcome.
+
 ## Requirements
 
 - BASEMENT 4.x installed (tested with 4.3.0 on Windows)
