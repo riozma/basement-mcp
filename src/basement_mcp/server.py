@@ -94,7 +94,8 @@ def _basement_processes() -> list[tuple[int, str]]:
     try:
         if IS_WINDOWS:
             out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True,
-                                 text=True, timeout=20, creationflags=NO_WINDOW).stdout
+                                 text=True, encoding="oem", errors="replace",
+                                 timeout=20, creationflags=NO_WINDOW).stdout or ""
             rows = [line.strip().strip('"').split('","') for line in out.splitlines() if line.strip()]
             procs = [(int(r[1]), r[0]) for r in rows if len(r) > 1 and r[1].isdigit()]
         else:
@@ -111,8 +112,9 @@ def _basement_processes() -> list[tuple[int, str]]:
 def _pid_alive(pid: int) -> bool:
     if IS_WINDOWS:
         out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
-                             capture_output=True, text=True, timeout=20,
-                             creationflags=NO_WINDOW).stdout
+                             capture_output=True, text=True, encoding="oem",
+                             errors="replace", timeout=20,
+                             creationflags=NO_WINDOW).stdout or ""
         return f'"{pid}"' in out
     try:
         os.kill(pid, 0)
