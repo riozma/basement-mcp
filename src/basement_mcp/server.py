@@ -81,6 +81,86 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # Laufende Simulationen dieses Server-Prozesses: Projektname -> Popen
 _running: dict[str, subprocess.Popen] = {}
 
+IS_WINDOWS = os.name == "nt"
+
+
+def _basement_processes() -> list[tuple[int, str]]:
+    """Alle laufenden BASEMENT-Rechenprozesse auf dem Rechner: [(pid, name)].
+
+    BMv4_simulation startet je nach Backend ein Kind (z.B. das OpenMP-Binary).
+    Dieses Kind rechnet weiter, auch wenn der Starter oder dieser Server
+    beendet wird. Darum hier nach Prozessnamen suchen, nicht nur in _running.
+    """
+    try:
+        if IS_WINDOWS:
+            out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True,
+                                 text=True, timeout=20, creationflags=NO_WINDOW).stdout
+            rows = [line.strip().strip('"').split('","') for line in out.splitlines() if line.strip()]
+            procs = [(int(r[1]), r[0]) for r in rows if len(r) > 1 and r[1].isdigit()]
+        else:
+            out = subprocess.run(["ps", "-eo", "pid=,stat=,comm="], capture_output=True,
+                                 text=True, timeout=20).stdout
+            procs = [(int(a), c) for a, st, c in (line.split(None, 2) for line in out.splitlines()
+                                                  if line.strip()) if not st.startswith("Z")]
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [(pid, name) for pid, name in procs
+            if name.lower().startswith("bmv4_simulation")]
+
+
+def _pid_alive(pid: int) -> bool:
+    if IS_WINDOWS:
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                             capture_output=True, text=True, timeout=20,
+                             creationflags=NO_WINDOW).stdout
+        return f'"{pid}"' in out
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    try:  # Zombie (beendet, aber noch nicht abgeholt) zaehlt als tot
+        return Path(f"/proc/{pid}/stat").read_text().split()[2] != "Z"
+    except OSError:
+        return True
+
+
+def _kill_tree(pid: int) -> None:
+    """Beendet einen Prozess samt allen Unterprozessen."""
+    if IS_WINDOWS:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True,
+                       timeout=30, creationflags=NO_WINDOW)
+    else:
+        import signal
+        try:
+            os.killpg(os.getpgid(pid), signal.SIGTERM)
+        except OSError:
+            pass
+
+
+def _run_state(project: str, d: Path) -> tuple[str, int | None]:
+    """Zustand eines Laufs: ('running'|'finished'|'failed'|'unknown'|'none', pid).
+
+    Nutzt zuerst den Prozess aus dieser Server-Sitzung, sonst die PID aus
+    run_status.json. So bleibt ein Lauf sichtbar, auch wenn Claude Desktop
+    (und damit der Server) neu gestartet wurde.
+    """
+    proc = _running.get(project)
+    if proc is not None:
+        rc = proc.poll()
+        if rc is None:
+            return "running", proc.pid
+        return ("finished" if rc == 0 else "failed"), proc.pid
+    status_file = d / "run_status.json"
+    if not status_file.exists():
+        return "none", None
+    pid = json.loads(status_file.read_text(encoding="utf-8")).get("pid")
+    if pid and _pid_alive(pid):
+        return "running", pid
+    log_txt = _tail(d / "simulation.log", 5)
+    if "successfully processed" in log_txt:
+        return "finished", pid
+    return "unknown", pid
+
 mcp = Server("basement")
 
 
@@ -208,7 +288,7 @@ def list_projects() -> str:
     rows = []
     for name, d in projects.items():
         flags = [f for f in ("setup.h5", "results.h5", "results.xdmf") if (d / f).exists()]
-        running = name in _running and _running[name].poll() is None
+        running = _run_state(name, d)[0] == "running"
         rows.append(f"- {name}: {d}\n    vorhanden: {', '.join(flags) or 'nur Eingabedateien'}"
                     f"{'  [SIMULATION LAEUFT]' if running else ''}")
     return "\n".join(rows)
@@ -415,17 +495,25 @@ def run_simulation(project: str, backend: str = "omp", threads: int = 4,
     threads: Anzahl CPU-Threads fuer omp.
     """
     d = _project(project)
-    if project in _running and _running[project].poll() is None:
-        return f"Simulation fuer '{project}' laeuft schon (PID {_running[project].pid})."
+    state, pid = _run_state(project, d)
+    if state == "running":
+        return f"Simulation fuer '{project}' laeuft schon (PID {pid})."
     if not (d / "setup.h5").exists():
         return "setup.h5 fehlt. Zuerst run_setup ausfuehren."
+    others = _basement_processes()
+    warn = ""
+    if others:
+        warn = (f"\nACHTUNG: Es rechnen schon {len(others)} BASEMENT-Prozesse "
+                f"(PID {', '.join(str(p) for p, _ in others)}). Sie teilen sich die "
+                f"CPU-Kerne ({os.cpu_count()} logische Kerne), jeder Lauf wird langsamer. "
+                "Siehe running_simulations.")
     args = [str(_exe("BMv4_simulation")), "simulation.json", "setup.h5",
             "-o", "results.h5", "-b", backend, "-n", str(threads), "-p"]
     if single_precision:
         args.append("-s")
     logfile = open(d / "simulation.log", "w", encoding="utf-8")
     proc = subprocess.Popen(args, cwd=d, stdout=logfile, stderr=subprocess.STDOUT,
-                            creationflags=NO_WINDOW)
+                            creationflags=NO_WINDOW, start_new_session=not IS_WINDOWS)
     _running[project] = proc
     (d / "run_status.json").write_text(json.dumps({
         "pid": proc.pid, "start": datetime.now().isoformat(timespec="seconds"),
@@ -434,7 +522,7 @@ def run_simulation(project: str, backend: str = "omp", threads: int = 4,
     t = sim["SIMULATION"]["TIME"]
     return (f"Simulation gestartet (PID {proc.pid}), Backend {backend}, {threads} Threads.\n"
             f"Simulierte Zeit {t['start']} bis {t['end']} s, Ausgabe alle {t['out']} s.\n"
-            f"Fortschritt mit simulation_status('{project}').")
+            f"Fortschritt mit simulation_status('{project}').{warn}")
 
 
 @tool
@@ -444,12 +532,9 @@ def simulation_status(project: str, log_lines: int = 15) -> str:
     d = _project(project)
     status_file = d / "run_status.json"
     info = json.loads(status_file.read_text()) if status_file.exists() else {}
-    proc = _running.get(project)
-    if proc is not None:
-        rc = proc.poll()
-        state = "LAEUFT" if rc is None else ("FERTIG" if rc == 0 else f"ABGEBROCHEN/FEHLER (Exit {rc})")
-    else:
-        state = "kein Lauf aus dieser Server-Sitzung bekannt"
+    state = {"running": "LAEUFT", "finished": "FERTIG", "failed": "ABGEBROCHEN/FEHLER",
+             "unknown": "BEENDET (nicht erfolgreich abgeschlossen, Log pruefen)",
+             "none": "noch nie gestartet"}[_run_state(project, d)[0]]
     elapsed = ""
     if info.get("start"):
         sec = (datetime.now() - datetime.fromisoformat(info["start"])).total_seconds()
@@ -461,16 +546,61 @@ def simulation_status(project: str, log_lines: int = 15) -> str:
 
 @tool
 def stop_simulation(project: str) -> str:
-    """Bricht eine laufende Simulation ab."""
-    proc = _running.get(project)
-    if proc is None or proc.poll() is not None:
+    """Bricht eine laufende Simulation ab, samt allen Unterprozessen.
+
+    Findet den Lauf auch nach einem Neustart des Servers (PID aus run_status.json).
+    """
+    d = _project(project)
+    state, pid = _run_state(project, d)
+    if state != "running" or pid is None:
         return "Keine laufende Simulation fuer dieses Projekt."
-    proc.terminate()
-    try:
-        proc.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-    return f"Simulation '{project}' abgebrochen."
+    _kill_tree(pid)
+    proc = _running.get(project)
+    if proc is not None:
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    for _ in range(10):  # taskkill/killpg brauchen einen Moment
+        still = _pid_alive(pid)
+        if not still:
+            break
+        time.sleep(0.5)
+    return (f"Simulation '{project}' abgebrochen (PID {pid} mit Unterprozessen)."
+            if not still else f"PID {pid} laeuft noch. stop_all_simulations versuchen.")
+
+
+@tool
+def running_simulations() -> str:
+    """Zeigt alle BASEMENT-Rechenprozesse auf dem Rechner und welchem Projekt
+    sie gehoeren (soweit bekannt). Findet auch Laeufe, die nach einem Neustart
+    oder einem unvollstaendigen Abbruch weiterrechnen."""
+    procs = _basement_processes()
+    if not procs:
+        return "Keine BASEMENT-Simulation laeuft."
+    owner = {}
+    for name, d in _all_projects().items():
+        state, pid = _run_state(name, d)
+        if state == "running" and pid:
+            owner[pid] = name
+    rows = [f"- PID {pid} {pname}: {owner.get(pid, 'Projekt unbekannt (Unterprozess oder fremder Lauf)')}"
+            for pid, pname in procs]
+    return (f"{len(procs)} BASEMENT-Prozesse, {os.cpu_count()} logische Kerne:\n"
+            + "\n".join(rows))
+
+
+@tool
+def stop_all_simulations() -> str:
+    """Beendet ALLE laufenden BASEMENT-Simulationen auf dem Rechner
+    (auch verwaiste Unterprozesse). Fuer Aufraeumen, wenn running_simulations
+    unbekannte Prozesse zeigt."""
+    procs = _basement_processes()
+    for pid, _ in procs:
+        _kill_tree(pid)
+    time.sleep(1)
+    left = _basement_processes()
+    return (f"{len(procs)} Prozesse beendet." if not left
+            else f"{len(procs) - len(left)} beendet, noch aktiv: {left}")
 
 
 @tool
