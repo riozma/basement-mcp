@@ -85,12 +85,23 @@ other servers alone. Useful options:
 | --- | --- |
 | Projects and files | `basement_version`, `list_projects`, `list_templates`, `create_project`, `list_files`, `read_file`, `write_file` (with backup), `set_parameter` |
 | Mesh | `mesh_info` (.2dm: nodes, elements, materials, node strings, extent) |
-| Running | `run_setup`, `run_simulation` (background), `simulation_status`, `stop_simulation`, `export_results`, `run_all`, `read_log` |
+| Running | `run_setup`, `run_simulation` (background), `simulation_status`, `stop_simulation`, `running_simulations`, `stop_all_simulations`, `export_results`, `run_all`, `read_log` |
 | Results | `results_info`, `list_result_variables`, `summarize_results`, `results_at_point`, `nodestring_results` |
 
 Result variables: `water_surface`, `water_depth`, `bottom_elevation`, `spec_discharge`, `q_x`, `q_y`,
 `flow_velocity_abs`, `froude`, `friction`. Depth, velocity and Froude number are computed from the
 stored water surface and specific discharge.
+
+### Background runs
+
+`BMv4_simulation` starts a child process (for example the OpenMP binary) that does the actual work.
+The server therefore
+- stops a run together with all its child processes (`taskkill /T` on Windows, process group on Linux),
+- remembers the PID in `run_status.json`, so `simulation_status` and `stop_simulation` still work
+  after Claude Desktop (and with it the server) was restarted,
+- warns in `run_simulation` when other BASEMENT runs are already using the CPU,
+- lists every BASEMENT process on the machine with `running_simulations`, including orphaned ones,
+  and can end all of them with `stop_all_simulations`.
 
 ## First test
 
@@ -117,3 +128,12 @@ stored water surface and specific discharge.
 ## License
 
 MIT
+
+
+## Live progress page
+
+`python -m basement_mcp.progress_monitor <projects folder> [port]` serves a small
+auto-refreshing page on http://localhost:8765 that lists every project with
+a `simulation.log`: state, progress bar, simulated time, real-time speed (RTS) and
+a rough time left. `/json` returns the same data as JSON. It only reads the log and
+`run_status.json`, so it also works while Claude is not running.
