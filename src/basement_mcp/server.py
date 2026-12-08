@@ -83,6 +83,36 @@ _running: dict[str, subprocess.Popen] = {}
 
 IS_WINDOWS = os.name == "nt"
 
+MONITOR_PORT = 8765
+
+
+def _ensure_monitor() -> str:
+    """Startet die Fortschrittsseite (progress_monitor.py), falls sie noch nicht laeuft.
+    Gibt die URL zurueck (oder '' bei Fehler)."""
+    import socket
+    url = f"http://localhost:{MONITOR_PORT}"
+    try:
+        with socket.create_connection(("127.0.0.1", MONITOR_PORT), timeout=0.5):
+            return url
+    except OSError:
+        pass
+    script = Path(__file__).with_name("progress_monitor.py")
+    if not script.exists():
+        return ""
+    flags = NO_WINDOW
+    if IS_WINDOWS:
+        flags |= getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    try:
+        subprocess.Popen([sys.executable, str(script), str(PROJECT_ROOTS[0]), str(MONITOR_PORT)],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, creationflags=flags,
+                         start_new_session=not IS_WINDOWS)
+    except Exception:
+        return ""
+    time.sleep(1.0)
+    return url
+
+
 
 def _basement_processes() -> list[tuple[int, str]]:
     """Alle laufenden BASEMENT-Rechenprozesse auf dem Rechner: [(pid, name)].
@@ -524,7 +554,8 @@ def run_simulation(project: str, backend: str = "omp", threads: int = 4,
     t = sim["SIMULATION"]["TIME"]
     return (f"Simulation gestartet (PID {proc.pid}), Backend {backend}, {threads} Threads.\n"
             f"Simulierte Zeit {t['start']} bis {t['end']} s, Ausgabe alle {t['out']} s.\n"
-            f"Fortschritt mit simulation_status('{project}').{warn}")
+            f"Fortschritt live im Browser: {_ensure_monitor() or '(Fortschrittsseite nicht gestartet)'}\n"
+            f"oder mit simulation_status('{project}').{warn}")
 
 
 @tool
