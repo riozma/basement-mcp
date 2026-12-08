@@ -128,3 +128,12 @@ The server therefore
 ## License
 
 MIT
+
+
+## Live progress page
+
+`python -m basement_mcp.progress_monitor <projects folder> [port]` serves a small
+auto-refreshing page on http://localhost:8765 that lists every project with
+a `simulation.log`: state, progress bar, simulated time, real-time speed (RTS) and
+a rough time left. `/json` returns the same data as JSON. It only reads the log and
+`run_status.json`, so it also works while Claude is not running.
